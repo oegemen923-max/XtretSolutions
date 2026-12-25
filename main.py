@@ -1,6 +1,6 @@
-import ctypes, io, json, os, sys, threading, time
+import ctypes, io, json, os, shutil, subprocess, sys, threading, time
 import tkinter as tk
-from tkinter import simpledialog, scrolledtext
+from tkinter import messagebox, simpledialog, scrolledtext
 from PIL import Image, ImageDraw, ImageGrab
 
 MODEL = "gemini-3.5-flash-lite"
@@ -61,11 +61,24 @@ class App:
     def splash(self):
         f = tk.Frame(self.root, bg="black")
         f.pack(expand=True)
-        tk.Label(f, text="X", fg="#e60000", bg="black", font=("Arial Black", 90)).pack(side="left")
+        x = tk.Label(f, text="X", fg="#e60000", bg="black", font=("Arial Black", 1))
+        x.pack(side="left")
         name = tk.Label(f, text="", fg="white", bg="black", font=("Segoe UI", 18, "bold"))
         name.pack(side="left")
-        self.root.after(900, lambda: name.config(text="tret solutions"))
-        self.root.after(2500, lambda: (f.destroy(), self.main_ui()))
+        def grow(size=10):
+            x.config(font=("Arial Black", size))
+            if size < 90:
+                self.root.after(30, grow, size + 4)
+            else:
+                write()
+        def write(i=1):
+            text = "tret solutions"
+            name.config(text=text[:i])
+            if i < len(text):
+                self.root.after(90, write, i + 1)
+            else:
+                self.root.after(900, lambda: (f.destroy(), self.main_ui()))
+        grow()
 
     def main_ui(self):
         tk.Label(self.root, text="X tret solutions", fg="#e60000", bg="black",
@@ -120,20 +133,21 @@ class App:
         if self.stop.is_set():
             raise Stop
 
-    def shot(self):
+    def shot(self, show=True):
         self.check()
         self.ui(self.root.withdraw)
         time.sleep(0.3)
         im = ImageGrab.grab().convert("RGB")
-        self.ui(self.root.deiconify)
+        if show:
+            self.ui(self.root.deiconify)
         screen = im.size
         buf = io.BytesIO()
         im.save(buf, "PNG")
         return buf.getvalue(), screen
 
-    def ask(self, api, prompt, system=SYSTEM):
+    def ask(self, api, prompt, system=SYSTEM, show=True):
         from google.genai import types
-        img, screen = self.shot()
+        img, screen = self.shot(show)
         res = api.models.generate_content(
             model=MODEL,
             contents=[types.Part.from_bytes(data=img, mime_type="image/png"), prompt],
@@ -150,6 +164,8 @@ class App:
 
     def act(self, api, a, s):
         self.check()
+        self.ui(self.root.withdraw)
+        time.sleep(0.3)
         self.point(a["x"], a["y"], s)
         if a["type"] == "drag":
             self.mouse.press(mouse.Button.left)
@@ -160,11 +176,14 @@ class App:
             self.mouse.click(mouse.Button.left)
         time.sleep(0.5)
         if a["type"] == "write":
-            r, _ = self.ask(api, "Az önce bir cevap kutusuna tıklandı.",
-                            'Odaklanmış, yazı yazılabilir bir alan (imleç) var mı? Yalnızca JSON: {"input": true/false}')
+            r, _ = self.ask(api, f"x={a['x']}, y={a['y']} (0-1000) noktasındaki cevap kutusuna tıklandı.",
+                            'Belirtilen noktada yazı yazılabilir bir alan var mı? İmleç görünmese de olur. Yalnızca JSON: {"input": true/false}', show=False)
             if not r.get("input"):
                 self.log("Yazma alanı doğrulanamadı, yazmadım.")
                 return
+            self.point(a["x"], a["y"], s)
+            self.mouse.click(mouse.Button.left)
+            time.sleep(0.5)
             for ch in a["text"]:
                 self.check()
                 if ch == "\n":
@@ -172,7 +191,7 @@ class App:
                         self.kb.tap(keyboard.Key.enter)
                 else:
                     self.kb.type(ch)
-                time.sleep(0.01)
+                time.sleep(0.08)
 
     def work(self, api, auto):
         last = None
@@ -191,6 +210,7 @@ class App:
                 self.log(f"SORU: {r['question']}\nCEVAP: {r['answer']}\nAÇIKLAMA: {r['explanation']}")
                 for a in r.get("actions", []):
                     self.act(api, a, s)
+                self.ui(self.root.deiconify)
                 time.sleep(1)
                 n, s = self.ask(api, 'Cevap girildi. Sadece sonraki soru düğmesini bul; "actions" boş olsun.')
                 if not n.get("next"):
@@ -207,6 +227,7 @@ class App:
                 os.remove(KEY_FILE)
             self.log(f"Hata: {e}")
         finally:
+            self.ui(self.root.deiconify)
             self.locked = False
             self.busy = False
 
@@ -215,4 +236,29 @@ class App:
         self.locked = False
         self.root.destroy()
 
+def install():
+    if not getattr(sys, "frozen", False):
+        return
+    folder = os.path.join(os.environ["LOCALAPPDATA"], "XTretSolutions")
+    target = os.path.join(folder, "XTretSolutions.exe")
+    if os.path.normcase(sys.executable) == os.path.normcase(target):
+        return
+    root = tk.Tk()
+    root.withdraw()
+    if messagebox.askyesno("Kurulum", "X tret solutions bu bilgisayara kurulsun mu? Masaüstüne kısayol eklenir."):
+        try:
+            os.makedirs(folder, exist_ok=True)
+            shutil.copy2(sys.executable, target)
+            path = target.replace("'", "''")
+            script = ("$d=[Environment]::GetFolderPath('Desktop');"
+                      "$l=(New-Object -ComObject WScript.Shell).CreateShortcut(\"$d\\X tret solutions.lnk\");"
+                      f"$l.TargetPath='{path}';$l.Save()")
+            subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                           check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            messagebox.showinfo("Kurulum", "Kuruldu. Bundan sonra masaüstündeki kısayoldan aç.")
+        except Exception as e:
+            messagebox.showerror("Kurulum", f"Kurulamadı: {e}")
+    root.destroy()
+
+install()
 App().root.mainloop()
