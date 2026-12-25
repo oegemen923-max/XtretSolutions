@@ -1,0 +1,6 @@
+key.txt
+dist/
+build/
+*.spec
+icon.ico
+gemini_key.txt
